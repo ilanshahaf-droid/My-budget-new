@@ -2593,6 +2593,7 @@ completion is excluded from all analytical totals, preventing double-counting.
 #budgetPage>#transactionsBreakdown .accordion-body{padding:0 12px 12px!important}
 #transactionsBreakdown .history-tx-search{background:#fff;border-color:transparent}
 </style>
+<style id="fundHistStyle">.fund-hist-table td,.fund-hist-table th{padding:6px 4px;border-bottom:1px solid var(--line)}.fund-hist-table td:first-child,.fund-hist-table th:first-child{width:1%;white-space:nowrap;padding-inline-end:14px}.fund-hist-table td:nth-child(2){text-align:right}.fund-hist-table td span{white-space:normal!important}</style>
 <style id="qaExtraStyle">
 .rc35-click{cursor:pointer}
 .rc35-chev{display:inline-block;width:14px;color:var(--primary)}
@@ -4510,6 +4511,56 @@ function updateFundBalance(id){
   else f.history.push({date,balance});
   save(); renderFundsPage();
 }
+function fundDateLabel(d){ try{ return new Intl.DateTimeFormat("he-IL").format(new Date(d+"T12:00:00")); }catch(e){ return d; } }
+function fundDeltaHTML(delta,prev){
+  if(delta==null) return '<span class="muted tiny">—</span>';
+  if(Math.abs(delta)<0.005) return '<span class="muted tiny">ללא שינוי</span>';
+  const pct=prev?` (${delta>0?"+":""}${(delta/prev*100).toFixed(1)}%)`:"";
+  return `<span dir="ltr" style="color:${delta>0?"#15803d":"#b91c1c"};font-weight:700;white-space:nowrap">${delta>0?"+":"-"}${fmt(Math.abs(delta))}${pct}</span>`;
+}
+function fundHistoryHTML(f){
+  const rows=(f.history||[]).slice().sort((a,b)=>a.date.localeCompare(b.date));
+  if(!rows.length) return "";
+  const body=rows.map((r,i)=>({r,prev:i?rows[i-1].balance:null})).reverse().map(({r,prev})=>{
+    const delta=prev==null?null:Number(r.balance)-Number(prev);
+    return `<tr><td>${fundDateLabel(r.date)}</td><td><b>${fmt(r.balance)}</b><div>${fundDeltaHTML(delta,prev)}</div></td>
+      <td style="white-space:nowrap;text-align:left"><button class="secondary" style="padding:2px 8px" onclick="editFundHistoryEntry('${f.id}','${r.date}')">✏️</button> <button class="secondary" style="padding:2px 8px" onclick="deleteFundHistoryEntry('${f.id}','${r.date}')">🗑</button></td></tr>`;
+  }).join("");
+  const first=rows[0], last=rows[rows.length-1];
+  const tot=rows.length>1?`<div class="muted tiny" style="margin:6px 0">מ-${fundDateLabel(first.date)} עד ${fundDateLabel(last.date)}: ${fundDeltaHTML(Number(last.balance)-Number(first.balance),Number(first.balance))}</div>`:"";
+  return `<details class="fund-hist" style="margin-top:10px"><summary style="cursor:pointer;font-weight:700">📜 היסטוריית יתרות (${rows.length})</summary>${tot}
+    <div style="overflow-x:auto"><table class="fund-hist-table" style="width:100%;border-collapse:collapse;font-size:14px"><thead><tr><th style="text-align:right">תאריך</th><th style="text-align:right">יתרה ושינוי</th><th></th></tr></thead><tbody>${body}</tbody></table></div></details>`;
+}
+function fundsTotalHistoryHTML(funds){
+  const dates=[...new Set(funds.flatMap(f=>(f.history||[]).map(h=>h.date)))].sort();
+  if(dates.length<1) return "";
+  const series=dates.map(d=>{
+    let sum=0;
+    funds.forEach(f=>{ const h=(f.history||[]).filter(x=>x.date<=d).sort((a,b)=>a.date.localeCompare(b.date)); if(h.length) sum+=Number(h[h.length-1].balance)||0; });
+    return {date:d,sum};
+  });
+  const body=series.map((r,i)=>({r,prev:i?series[i-1].sum:null})).reverse().map(({r,prev})=>`<tr><td>${fundDateLabel(r.date)}</td><td><b>${fmt(r.sum)}</b><div>${fundDeltaHTML(prev==null?null:r.sum-prev,prev)}</div></td></tr>`).join("");
+  return `<details class="card app-accordion"><summary style="cursor:pointer"><b>📜 היסטוריית יתרות כוללת לפי תאריך</b><div class="muted tiny" style="font-weight:400">סך כל הקרנות בכל תאריך עדכון (לפי היתרה האחרונה הידועה של כל קרן עד אותו תאריך)</div></summary>
+    <div style="overflow-x:auto;margin-top:8px"><table class="fund-hist-table" style="width:100%;border-collapse:collapse;font-size:14px"><thead><tr><th style="text-align:right">תאריך</th><th style="text-align:right">סה"כ ושינוי</th></tr></thead><tbody>${body}</tbody></table></div></details>`;
+}
+function editFundHistoryEntry(id,date){
+  ensureV4State();
+  const f=state.funds.find(x=>x.id===id); if(!f) return;
+  const e=(f.history||[]).find(h=>h.date===date); if(!e) return;
+  const nb=prompt("יתרה בש\"ח בתאריך "+fundDateLabel(date),String(e.balance)); if(nb===null) return;
+  const b=Number(nb); if(!Number.isFinite(b)||b<0) return alert("יתרה לא תקינה");
+  const nd=prompt("תאריך (YYYY-MM-DD)",date); if(nd===null) return;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(nd)) return alert("תאריך לא תקין");
+  if(nd!==date && f.history.some(h=>h.date===nd)) return alert("כבר קיימת יתרה בתאריך הזה");
+  e.balance=b; e.date=nd; save(); renderFundsPage();
+}
+function deleteFundHistoryEntry(id,date){
+  ensureV4State();
+  const f=state.funds.find(x=>x.id===id); if(!f) return;
+  if((f.history||[]).length<=1) return alert("לא ניתן למחוק את הרשומה האחרונה. למחיקת הקרן השתמש ב'מחק'.");
+  if(!confirm("למחוק את היתרה מתאריך "+fundDateLabel(date)+"?")) return;
+  f.history=f.history.filter(h=>h.date!==date); save(); renderFundsPage();
+}
 function fundGrowthChartHTML(history){
   const rows=(history||[]).slice().sort((a,b)=>a.date.localeCompare(b.date));
   if(rows.length<2) return "";
@@ -4566,7 +4617,7 @@ function renderFundsPage(){
     groups[groupIndex[key]].items.push(f);
   });
 
-  list.innerHTML=groups.map(g=>{
+  list.innerHTML=fundsTotalHistoryHTML(funds)+groups.map(g=>{
     if(g.items.length===1) return fundCardHTML(g.items[0]);
     const total=g.items.reduce((a,f)=>{const l=fundLatestEntry(f);return a+(l?Number(l.balance)||0:0);},0);
     return `<details class="card app-accordion">
@@ -4602,6 +4653,7 @@ function fundCardHTML(f){
       ${f.monthlyDeposit?`<div class="muted tiny" style="margin-top:8px">הפקדה חודשית משוערת: ${fmt(f.monthlyDeposit)}</div>`:""}
       ${f.notes?`<div class="muted tiny" style="margin-top:4px">${f.notes}</div>`:""}
       ${chart?`<div style="margin-top:12px">${chart}</div>`:`<div class="muted tiny" style="margin-top:10px">עדכן יתרה עוד פעם אחת לפחות כדי לראות גרף צמיחה.</div>`}
+      ${fundHistoryHTML(f)}
       <div class="ux-att-actions" style="margin-top:12px">
         <button class="secondary" onclick="updateFundBalance('${f.id}')">עדכן יתרה</button>
         <button class="secondary" onclick="editFund('${f.id}')">ערוך פרטים</button>
